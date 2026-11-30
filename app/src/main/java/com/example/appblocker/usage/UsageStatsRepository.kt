@@ -35,17 +35,17 @@ class UsageStatsRepository(private val context: Context) {
             events.getNextEvent(event)
             val pkg = event.packageName ?: continue
             when (event.eventType) {
-                UsageEvents.Event.ACTIVITY_RESUMED -> resumedAt[pkg] = event.timeStamp
-                UsageEvents.Event.ACTIVITY_PAUSED,
-                UsageEvents.Event.ACTIVITY_STOPPED -> {
-                    val began = resumedAt.remove(pkg) ?: continue
+                UsageEvents.Event.ACTIVITY_RESUMED -> resumedAt[pkg + "/" + (event.className ?: "")] = event.timeStamp
+                                UsageEvents.Event.ACTIVITY_PAUSED,
+                                UsageEvents.Event.ACTIVITY_STOPPED -> {
+                                    val began = resumedAt.remove(pkg + "/" + (event.className ?: "")) ?: continue
                     totals.merge(pkg, (event.timeStamp - began).coerceAtLeast(0L), Long::plus)
                 }
             }
         }
         // Apps still in the foreground at the end of the window.
-        resumedAt.forEach { (pkg, began) ->
-            totals.merge(pkg, (end - began).coerceAtLeast(0L), Long::plus)
+        resumedAt.forEach { (key, began) ->
+                    totals.merge(key.substringBefore('/'), (end - began).coerceAtLeast(0L), Long::plus)
         }
         return totals
     }

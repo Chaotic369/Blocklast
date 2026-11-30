@@ -32,6 +32,7 @@ class BlockerAccessibilityService : AccessibilityService() {
     private val handler = Handler(Looper.getMainLooper())
     private var limitApp: BlockedApp? = null
     private val limitCheck = Runnable { checkLimit() }
+        private val sweep = Runnable { sweepStep() }
 
     // Time tracking for websites that have a daily limit.
     private var trackDomain: String? = null
@@ -52,6 +53,8 @@ class BlockerAccessibilityService : AccessibilityService() {
         scope.launch { repository.apps.collect { apps = it } }
         scope.launch { repository.domains.collect { domains = it } }
         browsers = BrowserUrlExtractor.installedBrowsers(this)
+                handler.removeCallbacks(sweep)
+                handler.postDelayed(sweep, SWEEP_MS)
         scope.launch {
             if (repository.hasActiveBlocks(System.currentTimeMillis())) {
                 runCatching { BlockerForegroundService.start(this@BlockerAccessibilityService) }
@@ -71,9 +74,9 @@ class BlockerAccessibilityService : AccessibilityService() {
 
         val stateChanged = event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
 
-        if (stateChanged) {
-            val hit = activeApps.firstOrNull { it.packageName == pkg }
-            if (hit != null) {
+        run {
+                    val hit = activeApps.firstOrNull { it.packageName == pkg }
+                    if (hit != null && (stateChanged || hit.allowanceMs <= 0L)) {
                 if (hit.allowanceMs <= 0L) {
                     block(hit.label, hit.blockedUntil, isDomain = false)
                     return
@@ -210,7 +213,26 @@ class BlockerAccessibilityService : AccessibilityService() {
         }
     }
 
-    /** Sends the user home if Settings or an installer is showing this app (admin, uninstall, accessibility). */
+    /** Every second: looks at all visible windows (floating, pop-up, split) and covers locked or out-of-time apps. */
+        private fun sweepStep() {
+            handler.postDelayed(sweep, SWEEP_MS)
+            val now = System.currentTimeMillis()
+            val locked = apps.filter { it.isActive(now) }
+            if (locked.isEmpty()) return
+            val shown = runCatching {
+                windows.mapNotNull { it.root?.packageName?.toString() }.toSet()
+            }.getOrDefault(emptySet())
+            if (shown.isEmpty()) return
+            for (app in locked) {
+                if (app.packageName !in shown) continue
+                if (app.allowanceMs <= 0L || AppModule.usageRepository.remainingMs(app) <= 0L) {
+                    block(app.label, app.blockedUntil, isDomain = false)
+                    return
+                }
+            }
+        }
+
+        /** Sends the user home if Settings or an installer is showing this app (admin, uninstall, accessibility). */
     private fun guardProtectedScreens() {
         val root = rootInActiveWindow ?: return
         val found = root.findAccessibilityNodeInfosByText(getString(R.string.app_name))
@@ -223,7 +245,8 @@ class BlockerAccessibilityService : AccessibilityService() {
         val now = System.currentTimeMillis()
         if (now - lastBlockAt < BLOCK_THROTTLE_MS) return
         lastBlockAt = now
-        startActivity(BlockOverlayActivity.intent(this, label, until, isDomain))
+                if (!isDomain) performGlobalAction(GLOBAL_ACTION_HOME)
+                startActivity(BlockOverlayActivity.intent(this, label, until, isDomain))
     }
 
     override fun onInterrupt() = Unit
@@ -248,8 +271,9 @@ class BlockerAccessibilityService : AccessibilityService() {
     override fun onDestroy() {
         stopTracking()
         handler.removeCallbacks(limitCheck)
-        connected = false
-        scope.cancel()
+                handler.removeCallbacks(sweep)
+                connected = false
+                scope.cancel()
         super.onDestroy()
     }
 
@@ -260,6 +284,7 @@ class BlockerAccessibilityService : AccessibilityService() {
             private set
 
         private const val BLOCK_THROTTLE_MS = 800L
+                private const val SWEEP_MS = 1_000L
         private const val DOMAIN_CHECK_INTERVAL_MS = 400L
         private const val GUARD_INTERVAL_MS = 500L
         private const val TRACK_TICK_MS = 2_000L
