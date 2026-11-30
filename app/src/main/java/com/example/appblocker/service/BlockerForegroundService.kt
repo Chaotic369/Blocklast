@@ -131,7 +131,24 @@ class BlockerForegroundService : Service() {
             delay(FALLBACK_INTERVAL_MS)
             if (BlockerAccessibilityService.connected) continue
             val now = System.currentTimeMillis()
-            val locked = lockedApps.filter { it.isActive(now) }
+                        if (AppModule.settingsRepository.isLockActive &&
+                            usage.hasPermission() && PermissionUtils.canDrawOverlays(this)
+                        ) {
+                            val fg = usage.foregroundPackage()
+                            if (fg != null && fg in PROTECTED_PACKAGES && now - lastFallbackBlockAt >= FALLBACK_THROTTLE_MS) {
+                                lastFallbackBlockAt = now
+                                runCatching {
+                                    startActivity(
+                                        Intent(Intent.ACTION_MAIN).apply {
+                                            addCategory(Intent.CATEGORY_HOME)
+                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        }
+                                    )
+                                }
+                                continue
+                            }
+                        }
+                        val locked = lockedApps.filter { it.isActive(now) }
             if (locked.isEmpty() || !usage.hasPermission() || !PermissionUtils.canDrawOverlays(this)) {
                 continue
             }
@@ -180,6 +197,15 @@ class BlockerForegroundService : Service() {
         private const val FALLBACK_INTERVAL_MS = 1_000L
         private const val FALLBACK_THROTTLE_MS = 1_500L
         private const val ALERT_INTERVAL_MS = 5 * 60_000L
+
+                private val PROTECTED_PACKAGES = setOf(
+                    "com.android.settings",
+                    "com.google.android.packageinstaller",
+                    "com.android.packageinstaller",
+                    "com.samsung.android.packageinstaller",
+                    "com.miui.packageinstaller",
+                    "com.miui.securitycenter"
+                )
 
         fun start(context: Context) {
             ContextCompat.startForegroundService(
